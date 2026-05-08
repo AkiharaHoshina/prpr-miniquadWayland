@@ -51,10 +51,13 @@ macro_rules! wayland_interface {
                 types: unsafe { $method_name::METHOD_ARGUMENTS_TYPES.as_ptr() as _ }
             }), *];
 
+            static mut EVENT_TYPES: [*const wl_interface; 16] = [std::ptr::null(); 16];
+
             static mut events: [wl_message; crate::count!($($event_name)*)] = [$(wl_message {
                 name: concat!($event_name, '\0').as_ptr() as _,
                 signature: concat!($event_sign, '\0').as_ptr() as _,
-                types: std::ptr::null_mut()
+                // 【修改】把 std::ptr::null_mut() 换成这个数组的指针
+                types: unsafe { EVENT_TYPES.as_ptr() as _ }
             }),*];
 
             pub static mut $name: wl_interface = wl_interface {
@@ -109,5 +112,39 @@ pub mod wayland_protocol {
             (release, "5", ())
         ],
         [("capabilities", "u"), ("name", "2s")]
+    );
+
+    wayland_interface!(
+        wl_touch_interface,
+        wl_touch,
+        9,
+        [],
+        [
+            ("down", "uuoiff"),
+            ("up", "uui"),
+            ("motion", "uiff"),
+            ("frame", ""),
+            ("cancel", ""),
+            ("shape", "iff"),
+            ("orientation", "if")
+        ]
+    );
+
+    wayland_interface!(
+        wl_pointer_interface,
+        wl_pointer,
+        7,
+        [(set_cursor, "ouii", ()), (release, "3", ())],
+        [
+            ("enter", "uoff"),
+            ("leave", "uo"),
+            ("motion", "uff"),
+            ("button", "uuuu"),
+            ("axis", "uuf"),
+            ("frame", "5"),
+            ("axis_source", "5u"),
+            ("axis_stop", "5uu"),
+            ("axis_discrete", "5ui")
+        ]
     );
 }

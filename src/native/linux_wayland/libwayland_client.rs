@@ -412,6 +412,140 @@ pub struct wl_seat_listener {
     >,
 }
 
+#[repr(C)]
+pub struct wl_touch_listener {
+    // down: serial, time, surface, id, x, y
+    pub down: Option<
+        unsafe extern "C" fn(
+            data: *mut ::std::os::raw::c_void,
+            touch: *mut wl_touch,
+            serial: u32,
+            time: u32,
+            surface: *mut wl_surface,
+            id: i32,
+            x: i32,
+            y: i32,
+        ),
+    >,
+    // up: serial, time, id
+    pub up: Option<
+        unsafe extern "C" fn(
+            data: *mut ::std::os::raw::c_void,
+            touch: *mut wl_touch,
+            serial: u32,
+            time: u32,
+            id: i32,
+        ),
+    >,
+    // motion: time, id, x, y
+    pub motion: Option<
+        unsafe extern "C" fn(
+            data: *mut ::std::os::raw::c_void,
+            touch: *mut wl_touch,
+            time: u32,
+            id: i32,
+            x: i32,
+            y: i32,
+        ),
+    >,
+    pub frame:
+        Option<unsafe extern "C" fn(data: *mut ::std::os::raw::c_void, touch: *mut wl_touch)>,
+    pub cancel:
+        Option<unsafe extern "C" fn(data: *mut ::std::os::raw::c_void, touch: *mut wl_touch)>,
+    pub shape: Option<
+        unsafe extern "C" fn(
+            data: *mut ::std::os::raw::c_void,
+            touch: *mut wl_touch,
+            id: i32,
+            major: i32,
+            minor: i32,
+        ),
+    >,
+    pub orientation: Option<
+        unsafe extern "C" fn(
+            data: *mut ::std::os::raw::c_void,
+            touch: *mut wl_touch,
+            id: i32,
+            orientation: i32,
+        ),
+    >,
+}
+
+#[repr(C)]
+pub struct wl_pointer_listener {
+    pub enter: Option<
+        unsafe extern "C" fn(
+            data: *mut ::std::os::raw::c_void,
+            pointer: *mut wl_pointer,
+            serial: u32,
+            surface: *mut wl_surface,
+            surface_x: i32,
+            surface_y: i32,
+        ),
+    >,
+    pub leave: Option<
+        unsafe extern "C" fn(
+            data: *mut ::std::os::raw::c_void,
+            pointer: *mut wl_pointer,
+            serial: u32,
+            surface: *mut wl_surface,
+        ),
+    >,
+    pub motion: Option<
+        unsafe extern "C" fn(
+            data: *mut ::std::os::raw::c_void,
+            pointer: *mut wl_pointer,
+            time: u32,
+            surface_x: i32,
+            surface_y: i32,
+        ),
+    >,
+    pub button: Option<
+        unsafe extern "C" fn(
+            data: *mut ::std::os::raw::c_void,
+            pointer: *mut wl_pointer,
+            serial: u32,
+            time: u32,
+            button: u32,
+            state: u32,
+        ),
+    >,
+    pub axis: Option<
+        unsafe extern "C" fn(
+            data: *mut ::std::os::raw::c_void,
+            pointer: *mut wl_pointer,
+            time: u32,
+            axis: u32,
+            value: i32,
+        ),
+    >,
+    pub frame:
+        Option<unsafe extern "C" fn(data: *mut ::std::os::raw::c_void, pointer: *mut wl_pointer)>,
+    pub axis_source: Option<
+        unsafe extern "C" fn(
+            data: *mut ::std::os::raw::c_void,
+            pointer: *mut wl_pointer,
+            axis_source: u32,
+        ),
+    >,
+    pub axis_stop: Option<
+        unsafe extern "C" fn(
+            data: *mut ::std::os::raw::c_void,
+            pointer: *mut wl_pointer,
+            time: u32,
+            axis: u32,
+        ),
+    >,
+    pub axis_discrete: Option<
+        unsafe extern "C" fn(
+            data: *mut ::std::os::raw::c_void,
+            pointer: *mut wl_pointer,
+            axis: u32,
+            discrete: i32,
+        ),
+    >,
+}
+
 pub type wl_display_connect =
     unsafe extern "C" fn(name: *const ::std::os::raw::c_char) -> *mut wl_display;
 pub type wl_proxy_destroy = unsafe extern "C" fn(proxy: *mut wl_proxy);

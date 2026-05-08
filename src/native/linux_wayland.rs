@@ -12,7 +12,9 @@ use libwayland_egl::*;
 
 use crate::{
     event::EventHandler,
-    native::{egl, NativeDisplayData},
+    native::{
+        egl, linux_wayland::extensions::wayland_protocol::wl_touch_interface, NativeDisplayData,
+    },
     Context, GraphicsContext,
 };
 
@@ -38,6 +40,10 @@ pub(crate) struct WaylandDisplay {
     //xkb_state: xkb::XkbState,
     decorations: Option<decorations::Decorations>,
     closed: bool,
+
+    mouse_x: f32,
+    mouse_y: f32,
+    touch_points: [(f32, f32); 16],
 
     data: NativeDisplayData,
 }
@@ -84,14 +90,14 @@ struct WaylandPayload {
 }
 
 impl WaylandPayload {
-    pub fn context(&mut self) -> (&mut Context, &mut Option<Box<dyn EventHandler>>) {
-        (
-            self.context
-                .as_mut()
-                .unwrap()
-                .with_display(&mut self.display),
-            &mut self.event_handler,
-        )
+    pub fn context(
+        &mut self,
+    ) -> Option<(&mut GraphicsContext, &mut Option<Box<dyn EventHandler>>)> {
+        if let Some(ref mut ctx) = self.context {
+            Some((ctx.with_display(&mut self.display), &mut self.event_handler))
+        } else {
+            None // 如果还没初始化，温和地返回 None
+        }
     }
 }
 
@@ -136,12 +142,314 @@ static mut SEAT_LISTENER: wl_seat_listener = wl_seat_listener {
     name: Some(seat_handle_name),
 };
 
+//unsafe extern "C" fn seat_handle_capabilities(
+//    _data: *mut std::ffi::c_void,
+//    _seat: *mut wl_seat,
+//    _caps: wl_seat_capability,
+//) {
+//}
+
 unsafe extern "C" fn seat_handle_capabilities(
-    _data: *mut std::ffi::c_void,
+    data: *mut std::ffi::c_void,
     _seat: *mut wl_seat,
     _caps: wl_seat_capability,
 ) {
+    let payload: &mut WaylandPayload = &mut *(data as *mut _);
+    let caps = _caps as u32;
+
+    if (caps & wl_seat_capability_WL_SEAT_CAPABILITY_POINTER) != 0 {
+        let pointer: *mut wl_pointer = unsafe {
+            (payload.display.client.wl_proxy_marshal_constructor)(
+                _seat as _,
+                0, // WL_SEAT_GET_POINTER
+                &crate::native::linux_wayland::extensions::wayland_protocol::wl_pointer_interface
+                    as *const _ as *mut _,
+                std::ptr::null_mut::<std::ffi::c_void>(),
+            ) as _
+        };
+
+        unsafe {
+            (payload.display.client.wl_proxy_add_listener)(
+                pointer as _,
+                &POINTER_LISTENER as *const _ as *mut _,
+                data,
+            );
+        }
+    }
+
+    if (caps & wl_seat_capability_WL_SEAT_CAPABILITY_TOUCH) != 0 {
+        let touch: *mut wl_touch = unsafe {
+            (payload.display.client.wl_proxy_marshal_constructor)(
+                _seat as _,
+                2, // WL_SEAT_GET_TOUCH
+                &wl_touch_interface as *const _ as *mut _,
+                std::ptr::null_mut::<std::ffi::c_void>(),
+            ) as _
+        };
+
+        unsafe {
+            (payload.display.client.wl_proxy_add_listener)(
+                touch as _,
+                &TOUCH_LISTENER as *const _ as *mut _,
+                data,
+            );
+        }
+    }
 }
+
+// 定义静态的 touch 监听器
+static mut TOUCH_LISTENER: wl_touch_listener = wl_touch_listener {
+    down: Some(touch_handle_down),
+    up: Some(touch_handle_up),
+    motion: Some(touch_handle_motion),
+    frame: Some(touch_handle_frame),
+    cancel: Some(touch_handle_cancel),
+    shape: Some(touch_handle_shape),
+    orientation: Some(touch_handle_orientation),
+};
+
+// Wayland 的定点数转换宏/函数 (如果库里没有，可以自己手写：fixed as f64 / 256.0)
+fn wl_fixed_to_double(f: i32) -> f64 {
+    (f as f64) / 256.0
+}
+
+use crate::event::{MouseButton, TouchPhase};
+
+macro_rules! invoke_handler {
+    ($payload:expr, $method:ident $(, $args:expr)*) => {
+        if let Some((mut context, handler_opt)) = $payload.context() {
+            if let Some(handler) = handler_opt.as_mut() {
+                handler.$method(&mut context $(, $args)*);
+            }
+        }
+    };
+}
+
+unsafe extern "C" fn touch_handle_down(
+    data: *mut std::ffi::c_void,
+    _touch: *mut wl_touch,
+    _serial: u32,
+    time: u32,
+    _surface: *mut wl_surface,
+    id: i32,
+    x_w: i32, // wl_fixed_t
+    y_w: i32, // wl_fixed_t
+) {
+    let x = wl_fixed_to_double(x_w) as f32;
+    let y = wl_fixed_to_double(y_w) as f32;
+    println!("touch_handle_down: x={x}, y={y}");
+    let payload = &mut *(data as *mut WaylandPayload);
+    if (id as usize) < payload.display.touch_points.len() {
+        payload.display.touch_points[id as usize] = (x, y);
+    }
+    invoke_handler!(
+        payload,
+        touch_event,
+        TouchPhase::Started,
+        id as u64,
+        x,
+        y,
+        (time as f64) / 1000.0
+    );
+}
+
+unsafe extern "C" fn touch_handle_up(
+    data: *mut std::ffi::c_void,
+    _touch: *mut wl_touch,
+    _serial: u32,
+    time: u32,
+    id: i32,
+) {
+    println!("touch_handle_up");
+    let payload = &mut *(data as *mut WaylandPayload);
+    let (x, y) = if (id as usize) < payload.display.touch_points.len() {
+        payload.display.touch_points[id as usize]
+    } else {
+        (0.0, 0.0)
+    };
+    invoke_handler!(
+        payload,
+        touch_event,
+        TouchPhase::Ended,
+        id as u64,
+        x,
+        y,
+        (time as f64) / 1000.0
+    );
+}
+
+unsafe extern "C" fn touch_handle_motion(
+    data: *mut std::ffi::c_void,
+    _touch: *mut wl_touch,
+    time: u32,
+    id: i32,
+    x_w: i32, // wl_fixed_t
+    y_w: i32, // wl_fixed_t
+) {
+    let x = wl_fixed_to_double(x_w) as f32;
+    let y = wl_fixed_to_double(y_w) as f32;
+    println!("touch_handle_motion: x={x}, y={y}");
+    let payload = &mut *(data as *mut WaylandPayload);
+    if (id as usize) < payload.display.touch_points.len() {
+        payload.display.touch_points[id as usize] = (x, y);
+    }
+    invoke_handler!(
+        payload,
+        touch_event,
+        TouchPhase::Moved,
+        id as u64,
+        x,
+        y,
+        (time as f64) / 1000.0
+    );
+}
+
+unsafe extern "C" fn touch_handle_frame(_data: *mut std::ffi::c_void, _touch: *mut wl_touch) {
+    println!("touch_handle_frame");
+    // Wayland 特有的帧同步。多指同时按下时，先发几个 down，再发一个 frame。
+    // 如果 miniquad 底层有 flush_events 之类的需求，在这里调用。没有可以直接留空。
+}
+
+unsafe extern "C" fn touch_handle_cancel(data: *mut std::ffi::c_void, _touch: *mut wl_touch) {
+    println!("touch_handle_cancel");
+    let payload = &mut *(data as *mut WaylandPayload);
+    invoke_handler!(
+        payload,
+        touch_event,
+        TouchPhase::Cancelled,
+        0,
+        0.0,
+        0.0,
+        0.0
+    );
+}
+
+unsafe extern "C" fn touch_handle_shape(
+    _data: *mut std::ffi::c_void,
+    _touch: *mut wl_touch,
+    _id: i32,
+    _major: i32,
+    _minor: i32,
+) {
+    println!("touch_handle_shape");
+}
+
+unsafe extern "C" fn touch_handle_orientation(
+    _data: *mut std::ffi::c_void,
+    _touch: *mut wl_touch,
+    _id: i32,
+    _orientation: i32,
+) {
+    println!("touch_handle_orientation");
+}
+
+unsafe extern "C" fn pointer_handle_enter(
+    _data: *mut std::ffi::c_void,
+    _pointer: *mut wl_pointer,
+    _serial: u32,
+    _surface: *mut wl_surface,
+    x_w: i32,
+    y_w: i32,
+) {
+    let x = wl_fixed_to_double(x_w) as f32;
+    let y = wl_fixed_to_double(y_w) as f32;
+    // TODO: miniquad 鼠标进入窗口
+    println!("pointer_handle_enter x={x}, y={y}");
+}
+unsafe extern "C" fn pointer_handle_leave(
+    _data: *mut std::ffi::c_void,
+    _pointer: *mut wl_pointer,
+    _serial: u32,
+    _surface: *mut wl_surface,
+) {
+    println!("pointer_handle_leave");
+}
+unsafe extern "C" fn pointer_handle_motion(
+    data: *mut std::ffi::c_void,
+    _pointer: *mut wl_pointer,
+    _time: u32,
+    x_w: i32,
+    y_w: i32,
+) {
+    let x = wl_fixed_to_double(x_w) as f32;
+    let y = wl_fixed_to_double(y_w) as f32;
+    println!("Mouse motion: {x}, {y}");
+    let payload = &mut *(data as *mut WaylandPayload);
+    payload.display.mouse_x = x;
+    payload.display.mouse_y = y;
+    invoke_handler!(payload, mouse_motion_event, x, y);
+}
+unsafe extern "C" fn pointer_handle_button(
+    data: *mut std::ffi::c_void,
+    _pointer: *mut wl_pointer,
+    _serial: u32,
+    _time: u32,
+    button: u32,
+    state: u32,
+) {
+    println!("Mouse button: {button}, state: {state}");
+    let payload = &mut *(data as *mut WaylandPayload);
+    let x = payload.display.mouse_x;
+    let y = payload.display.mouse_y;
+    let mb = match button {
+        272 => MouseButton::Left,
+        273 => MouseButton::Right,
+        274 => MouseButton::Middle,
+        _ => MouseButton::Unknown,
+    };
+    if state == 1 {
+        invoke_handler!(payload, mouse_button_down_event, mb, x, y);
+    } else {
+        invoke_handler!(payload, mouse_button_up_event, mb, x, y);
+    }
+}
+unsafe extern "C" fn pointer_handle_axis(
+    _data: *mut std::ffi::c_void,
+    _pointer: *mut wl_pointer,
+    _time: u32,
+    _axis: u32,
+    _value: i32,
+) {
+    println!("pointer_handle_axis");
+}
+unsafe extern "C" fn pointer_handle_frame(_data: *mut std::ffi::c_void, _pointer: *mut wl_pointer) {
+    println!("pointer_handle_frame");
+}
+unsafe extern "C" fn pointer_handle_axis_source(
+    _data: *mut std::ffi::c_void,
+    _pointer: *mut wl_pointer,
+    _axis_source: u32,
+) {
+    println!("pointer_handle_axis_source");
+}
+unsafe extern "C" fn pointer_handle_axis_stop(
+    _data: *mut std::ffi::c_void,
+    _pointer: *mut wl_pointer,
+    _time: u32,
+    _axis: u32,
+) {
+    println!("pointer_handle_axis_stop");
+}
+unsafe extern "C" fn pointer_handle_axis_discrete(
+    _data: *mut std::ffi::c_void,
+    _pointer: *mut wl_pointer,
+    _axis: u32,
+    _discrete: i32,
+) {
+    println!("pointer_handle_axis_discrete");
+}
+
+static mut POINTER_LISTENER: wl_pointer_listener = wl_pointer_listener {
+    enter: Some(pointer_handle_enter),
+    leave: Some(pointer_handle_leave),
+    motion: Some(pointer_handle_motion),
+    button: Some(pointer_handle_button),
+    axis: Some(pointer_handle_axis),
+    frame: Some(pointer_handle_frame),
+    axis_source: Some(pointer_handle_axis_source),
+    axis_stop: Some(pointer_handle_axis_stop),
+    axis_discrete: Some(pointer_handle_axis_discrete),
+};
 
 extern "C" fn seat_handle_name(
     _data: *mut std::ffi::c_void,
@@ -211,7 +519,7 @@ unsafe extern "C" fn registry_add_object(
                     as _;
         }
         "wl_seat" => {
-            let seat_version = 4.min(version);
+            let seat_version = 7.min(version);
             display.seat = display.client.wl_registry_bind(
                 registry,
                 name,
@@ -273,24 +581,26 @@ unsafe extern "C" fn xdg_toplevel_handle_configure(
     width: i32,
     height: i32,
     _states: *mut wl_array,
-) -> () {
+) {
     assert!(!data.is_null());
     let payload: &mut WaylandPayload = &mut *(data as *mut _);
     let display = &mut payload.display;
 
     if width != 0 && height != 0 {
-        let (egl_w, egl_h) = if display.decorations.is_some() {
-            // Otherwise window will resize iteself on sway
-            // I have no idea why
-            (
-                width - decorations::Decorations::WIDTH * 2,
-                height - decorations::Decorations::BAR_HEIGHT - decorations::Decorations::WIDTH,
-            )
-        } else {
-            (width, height)
-        };
-        (display.egl.wl_egl_window_resize)(display.egl_window, egl_w, egl_h, 0, 0);
+        // --- 修复点 1: 只有 egl_window 非空时才 resize ---
+        if !display.egl_window.is_null() {
+            let (egl_w, egl_h) = if display.decorations.is_some() {
+                (
+                    width - decorations::Decorations::WIDTH * 2,
+                    height - decorations::Decorations::BAR_HEIGHT - decorations::Decorations::WIDTH,
+                )
+            } else {
+                (width, height)
+            };
+            (display.egl.wl_egl_window_resize)(display.egl_window, egl_w, egl_h, 0, 0);
+        }
 
+        // 更新逻辑大小是安全的
         display.data.screen_width = width;
         display.data.screen_height = height;
 
@@ -298,9 +608,12 @@ unsafe extern "C" fn xdg_toplevel_handle_configure(
             decorations.resize(&mut display.client, width, height);
         }
 
+        // --- 修复点 2: 同样对 event_handler 进行防护 ---
+        // 早期配置时 event_handler 可能还没被 f(context) 创建出来
         drop(display);
-        if let (mut context, Some(event_handler)) = payload.context() {
-            event_handler.resize_event(&mut context, width as _, height as _);
+        if let Some((mut context, Some(event_handler))) = payload.context() {
+            event_handler.resize_event(&mut context, width as f32, height as f32);
+        } else {
         }
     }
 }
@@ -351,6 +664,9 @@ where
             //xkb_state: xkb::XkbState::new(),
             decorations: None,
             closed: false,
+            mouse_x: 0.0,
+            mouse_y: 0.0,
+            touch_points: [(0.0, 0.0); 16],
             data: Default::default(),
         };
         let mut payload = WaylandPayload {
@@ -488,17 +804,19 @@ where
         payload.display.data.screen_width = conf.window_width;
         payload.display.data.screen_height = conf.window_height;
 
-        let event_handler = (f.take().unwrap())(&mut payload.context().0);
+        let event_handler = (f.take().unwrap())(&mut payload.context().unwrap().0);
         payload.event_handler = Some(event_handler);
 
         while payload.display.closed == false {
             (payload.display.client.wl_display_dispatch_pending)(wdisplay);
 
-            let (mut context, event_handler) = payload.context();
-            event_handler.as_mut().unwrap().update(&mut context);
-            event_handler.as_mut().unwrap().draw(&mut context);
+            if let Some((mut context, Some(event_handler))) = payload.context() {
+                // let (mut context, event_handler) = payload.context().unwrap();
+                event_handler.as_mut().update(&mut context);
+                event_handler.as_mut().draw(&mut context);
 
-            (libegl.eglSwapBuffers.unwrap())(egl_display, egl_surface);
+                (libegl.eglSwapBuffers.unwrap())(egl_display, egl_surface);
+            }
         }
     }
 
